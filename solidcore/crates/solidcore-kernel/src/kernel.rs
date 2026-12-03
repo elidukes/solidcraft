@@ -277,6 +277,7 @@ pub struct WorkCounters {
     line_exclusion_boxes: Cell<u64>,
     line_exclusions_out_of_budget: Cell<u64>,
     line_solves: Cell<u64>,
+    line_closed_form_misses: Cell<u64>,
     line_solves_at_limit: Cell<u64>,
     line_searches_reused: Cell<u64>,
     line_components: Cell<u64>,
@@ -534,6 +535,13 @@ impl WorkCounters {
     #[must_use]
     pub fn line_exclusions_out_of_budget(&self) -> u64 {
         self.line_exclusions_out_of_budget.get()
+    }
+
+    /// Line intersections with a cylinder, cone, sphere or torus that the closed form proved
+    /// a miss, so no solve ran (`surface::line_implicit::proves_miss`). Not the fork's.
+    #[must_use]
+    pub fn line_closed_form_misses(&self) -> u64 {
+        self.line_closed_form_misses.get()
     }
 
     /// Line/surface solves the certified pass searched (a solve of a kind whose net is the
@@ -836,6 +844,7 @@ impl WorkCounters {
         self.line_exclusion_boxes.set(0);
         self.line_exclusions_out_of_budget.set(0);
         self.line_solves.set(0);
+        self.line_closed_form_misses.set(0);
         self.line_solves_at_limit.set(0);
         self.line_searches_reused.set(0);
         self.line_components.set(0);
@@ -1172,6 +1181,12 @@ impl WorkCounters {
                 .get()
                 .saturating_add(n(drops.across)),
         );
+    }
+
+    /// Counts one line intersection the closed form proved a miss.
+    pub(crate) fn add_line_closed_form_miss(&self) {
+        self.line_closed_form_misses
+            .set(self.line_closed_form_misses.get().saturating_add(1));
     }
 
     /// Counts one solve the certified line pass searched: its components, and whether a

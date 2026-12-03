@@ -23,6 +23,7 @@ pub mod face_pair_cylinder;
 pub mod face_surface;
 pub mod from_parameters;
 pub mod implicit;
+pub(crate) mod line_implicit;
 pub mod mid_joint;
 pub mod mid_sheet;
 pub mod normal_cone;

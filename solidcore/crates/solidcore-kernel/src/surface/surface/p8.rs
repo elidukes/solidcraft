@@ -1863,6 +1863,37 @@ impl Surface {
         }
     }
 
+    /// Not upstream: whether the line `line_point + t line_vector` over `line_interval` (the
+    /// whole line without one; a ray's start is not taken from `fire_ray`, so a ray that misses
+    /// only behind its start still solves) is proved a miss of this surface, a cylinder, cone,
+    /// sphere or torus, by its closed form ([`super::super::line_implicit::proves_miss`]):
+    /// farther than `distance_tolerance` from the whole implicit surface, with room for
+    /// rounding. Any other kind, a zero or non-finite line, or a line on the surface is never a
+    /// miss here.
+    fn line_misses_analytic(
+        &self,
+        line_point: Point3,
+        line_vector: Vec3,
+        line_interval: Option<&Extent1d>,
+        distance_tolerance: f64,
+    ) -> bool {
+        use super::super::implicit::AnalyticSupport;
+        let support = match AnalyticSupport::of(self) {
+            None | Some(AnalyticSupport::Plane { .. }) => return false,
+            Some(support) => support,
+        };
+        let speed = line_vector.length();
+        if !(speed > 0.0 && speed.is_finite()) {
+            return false;
+        }
+        let unit = line_vector / speed;
+        let [lo, hi] = match line_interval {
+            Some(i) => [i.min() * speed, i.max() * speed],
+            None => [f64::NEG_INFINITY, f64::INFINITY],
+        };
+        super::super::line_implicit::proves_miss(&support.implicit(), line_point, unit, [lo, hi], distance_tolerance)
+    }
+
     /// `SmSurface::GlobalLineIntersect` (the base body): the line can be a ray
     /// (`fire_ray`, only the closest intersection is kept), an infinite line or a
     /// segment (`line_interval`). The solutions are `[line t, surface u, surface v]`,
@@ -2109,9 +2140,60 @@ impl Surface {
     }
 
     /// The body of [`Surface::base_global_line_intersect_in`] with the cache from
-    /// `source`, the solve running in `modes` (`None`: the cache's own).
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    /// `source`, the solve running in `modes` (`None`: the cache's own): every caller's
+    /// path, the face's (`global_line_intersect_held`, `_built`) included.
+    ///
+    /// Not upstream: a line the closed form proves farther than the tolerance from the whole
+    /// cylinder, cone, sphere or torus over its interval ([`Surface::line_misses_analytic`])
+    /// meets no patch of it, trimmed or not: the solve would find nothing, and none runs. Its
+    /// record is complete (nothing undecided). Every other line, and every other kind, is
+    /// [`Surface::line_solve_unguarded`]'s, unchanged.
+    #[allow(clippy::too_many_arguments)]
     fn base_global_line_intersect_from<O: SolutionObject>(
+        &self,
+        k: &Kernel,
+        surface: Option<O>,
+        source: LineCacheSource<'_, O>,
+        context: Option<&mut dyn SurfaceSolveContext<O>>,
+        modes: Option<SolveModes>,
+        uv_domain: &Extent2d,
+        line_point: Point3,
+        line_vector: Vec3,
+        line_interval: Option<&Extent1d>,
+        fire_ray: bool,
+        distance_tolerance: f64,
+        operand_interval: Option<Extent1d>,
+    ) -> Result<SolutionArray<O>> {
+        // (after the solve's own input check: a zero line vector keeps its status)
+        if line_vector.length_squared() >= EFF_ZERO_SQ
+            && self.line_misses_analytic(line_point, line_vector, line_interval, distance_tolerance)
+        {
+            k.check_cancelled(OP_LINE)?;
+            k.work_counters.add_line_closed_form_miss();
+            let mut sols = SolutionArray::new();
+            sols.set_side_record(SideRecord::Complete);
+            return Ok(sols);
+        }
+        self.line_solve_unguarded(
+            k,
+            surface,
+            source,
+            context,
+            modes,
+            uv_domain,
+            line_point,
+            line_vector,
+            line_interval,
+            fire_ray,
+            distance_tolerance,
+            operand_interval,
+        )
+    }
+
+    /// The general line solve behind [`Surface::base_global_line_intersect_from`], without its
+    /// closed-form miss.
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn line_solve_unguarded<O: SolutionObject>(
         &self,
         k: &Kernel,
         surface: Option<O>,
@@ -4856,6 +4938,135 @@ pub fn intersect_srf_bndry_crv(
 mod tests {
     use super::*;
     use crate::geom::vector3d::Vec3;
+
+    /// Not upstream: a line the closed form proves a miss of a cylinder, cone, sphere or torus
+    /// gets the base solve's answer (none) without the solve, and every other line the base
+    /// solve's own, solution for solution. Random lines and segments through and about each
+    /// surface's box, rays among them, and the lines that test a closed form: tangent, through
+    /// and along the axis, through the apex, through a torus's hole, across its tube where the
+    /// quartic has 0, 2 and 4 roots.
+    #[test]
+    fn a_line_the_closed_form_proves_a_miss_gets_the_line_solves_answer() {
+        use crate::surface::cone::Cone;
+        use crate::surface::sphere::{Sphere, SphereOptions};
+        use crate::surface::torus::{Torus, TorusOptions};
+        let k = Kernel::default();
+        let (x, y, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let o = Vec3::new(3.0, -2.0, 1.0);
+        let cone_place = Axis2Placement::new(o, x, y);
+        // (surface, a point at its middle, its size, the special lines through it)
+        let cases: Vec<(Surface, Vec3, f64, Vec<(Vec3, Vec3)>)> = vec![
+            (
+                Surface::from(Cone::new_cylinder_bounded(o, x, y, 5.0, 0.0, 360.0, 10.0, false, false, false)),
+                o + z * 5.0,
+                10.0,
+                vec![
+                    (o + y * 5.0 + z * 4.0, x),           // tangent
+                    (o + y * (5.0 + 1e-7) + z * 4.0, x),  // a near miss past the tolerance
+                    (o + z * 4.0 - x * 9.0, x),           // through the axis
+                    (o + x * 5.0, z),                     // a ruling
+                    (o + x * 3.0, z),                     // along the axis inside
+                    (o + x * 8.0, z),                     // along the axis outside
+                ],
+            ),
+            (
+                Surface::from(Cone::create_canonical(&k, &cone_place, 1.0, 6.0, 10.0, false, false).unwrap()),
+                o + z * 5.0,
+                10.0,
+                vec![
+                    (o - z * 2.0 - x * 9.0, x + z * 0.05), // across both nappes
+                    (o - z * 2.0, x),                      // through the apex, across the axis
+                    (o + z * 4.0 - x * 9.0, x),            // across the axis
+                    (o + x * 1.0, x * 0.5 + z),            // along a ruling
+                ],
+            ),
+            (
+                Surface::from(
+                    Sphere::new(
+                        &k,
+                        o,
+                        x,
+                        y,
+                        Extent2d::from_bounds(0.0, -90.0, 360.0, 90.0),
+                        4.0,
+                        SphereOptions { swap_uv: false, inside_out: false, circle_nurb: None },
+                    )
+                    .unwrap(),
+                ),
+                o,
+                8.0,
+                vec![(o - x * 9.0, x), (o + y * 4.0 - x * 9.0, x), (o + y * (4.0 + 1e-7) - x * 9.0, x)],
+            ),
+            (
+                Surface::from(
+                    Torus::new(&k, o, x, y, Extent2d::from_bounds(0.0, 0.0, 360.0, 360.0), 5.0, 1.0, TorusOptions::default())
+                        .unwrap(),
+                ),
+                o,
+                12.0,
+                vec![
+                    (o - x * 9.0, x),                     // the midplane: 4 roots
+                    (o + z * 0.5 - x * 9.0, x),           // above it: 4 roots
+                    (o + y * 5.0 - x * 9.0, x),           // across the tube only: 2 roots
+                    (o + z * 1.0 - x * 9.0, x),           // the top: 2 tangent clusters
+                    (o + z * 2.0 - x * 9.0, x),           // over it: none
+                    (o - z * 9.0, z),                     // the axis, through the hole: none
+                    (o + y * 2.0 - x * 9.0, x),           // grazing the inner wall
+                ],
+            ),
+        ];
+        // (a deterministic xorshift: the same lines every run)
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut rnd = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            #[allow(clippy::cast_precision_loss)]
+            let f = (seed >> 11) as f64 / (1_u64 << 53) as f64;
+            2.0 * f - 1.0
+        };
+        let tol = 1e-6;
+        let mut lines = 0_u64;
+        for (n, (s, mid, size, special)) in cases.iter().enumerate() {
+            let dom = s.natural_uv_domain_with_nurb(&k).unwrap();
+            let mut all: Vec<(Vec3, Vec3)> = special.clone();
+            for _ in 0..60 {
+                let p = *mid + Vec3::new(rnd(), rnd(), rnd()) * (1.5 * size);
+                let d = Vec3::new(rnd(), rnd(), rnd());
+                if d.length() > 0.1 {
+                    all.push((p, d * 3.0));
+                }
+            }
+            for (p, d) in all {
+                let ivl = Extent1d::from_min_max(-0.5 * size, 2.0 * size);
+                for (interval, ray) in [(None, false), (Some(&ivl), false), (None, true)] {
+                    let a = s.global_line_intersect_in::<NoObject>(&k, None, None, &dom, p, d, interval, ray, tol);
+                    let b = s.line_solve_unguarded::<NoObject>(
+                        &k,
+                        None,
+                        LineCacheSource::Fresh,
+                        None,
+                        None,
+                        &dom,
+                        p,
+                        d,
+                        interval,
+                        ray,
+                        tol,
+                        None,
+                    );
+                    match (a, b) {
+                        (Ok(a), Ok(b)) => assert_eq!(a.as_slice(), b.as_slice(), "case {n}: {p:?} {d:?} {interval:?} {ray}"),
+                        (Err(_), Err(_)) => {}
+                        (a, b) => panic!("case {n}: {p:?} {d:?}: {a:?} against {b:?}"),
+                    }
+                    lines += 1;
+                }
+            }
+        }
+        let misses = k.work_counters.line_closed_form_misses();
+        assert!(misses > 0 && misses < lines, "{misses} of {lines}");
+    }
 
     /// The fillet's rational patch of #17356 (its base surface, in world coordinates): a line from
     /// M along +x crosses it twice, at t 43.03 and 54.118; both roots must come back.
