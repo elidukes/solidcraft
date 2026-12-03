@@ -5944,6 +5944,7 @@ fn reparametrisation(
         };
         psi = rebuilt;
     }
+    k.work_counters.add_psi_points(points.len() as u64);
     Ok(Some(psi))
 }
 
@@ -6981,6 +6982,7 @@ fn bound_trim_pair(
                     Some(&mut look),
                 )?
             };
+            k.work_counters.add_trim_bound_pieces(evaluated);
             if count_move_pieces {
                 k.work_counters.add_move_trim_bisection_pieces(evaluated);
             }
@@ -7073,6 +7075,7 @@ fn bound_trim_pair(
         };
         *endpoints = cache.into_inner();
         let (outcome, evaluated) = bisect_result?;
+        k.work_counters.add_trim_bound_pieces(evaluated);
         if count_move_pieces {
             k.work_counters.add_move_trim_bisection_pieces(evaluated);
         }

@@ -2337,6 +2337,7 @@ pub fn trim_raise_distance(
     // plus its evaluation's slack, as the stitch's cover bounds it: [`line_trim_bound`])
     let over = (crate::geom::tol::LARGE_SMALL_SIZE_RATIO * b.tolerance()).max(2.0 * upstream);
     let bounds = [0.5 * tol, over];
+    k.work_counters.add_trim_raise_bound();
     let bound = match trim.kind() {
         CurveKind::Line(l) => line_trim_bound(k, b, eu, l, fit, bounds)?,
         _ => trim_deviation_bound(k, b, eu, trim, fit, bounds, None)?,

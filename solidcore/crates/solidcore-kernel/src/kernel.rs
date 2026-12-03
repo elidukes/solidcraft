@@ -301,6 +301,9 @@ pub struct WorkCounters {
     apart_unions: Cell<u64>,
     volume_sign_decisions: Cell<u64>,
     move_trim_bisection_pieces: Cell<u64>,
+    trim_bound_pieces: Cell<u64>,
+    psi_points: Cell<u64>,
+    trim_raise_bounds: Cell<u64>,
     edge_tight_box_solves: Cell<u64>,
     fit_gap_calcs: Cell<u64>,
     ball_sections: Cell<u64>,
@@ -780,6 +783,28 @@ impl WorkCounters {
         self.move_trim_bisection_pieces.get()
     }
 
+    /// Bisection pieces evaluated by every bound on a trim's distance from its edge
+    /// (`query::curve_surface_gap`'s trim pair bound, whoever asks), so the cost of a proved
+    /// trim raise shows as a count (solidcore#3368). Not the fork's.
+    #[must_use]
+    pub fn trim_bound_pieces(&self) -> u64 {
+        self.trim_bound_pieces.get()
+    }
+
+    /// Points the fitted reparametrisations of those bounds pass through (each one a nearest
+    /// point solve on the edge's curve). Not the fork's (solidcore#3368).
+    #[must_use]
+    pub fn psi_points(&self) -> u64 {
+        self.psi_points.get()
+    }
+
+    /// Proved trim raises that bounded their trim (`topology::edgeuse::p3::trim_raise_distance`
+    /// past its sampled shortcut). Not the fork's (solidcore#3368).
+    #[must_use]
+    pub fn trim_raise_bounds(&self) -> u64 {
+        self.trim_raise_bounds.get()
+    }
+
     /// Tight boxes of edge curves solved
     /// (`query::edge::calculate_tight_bounding_box`, for an edge whose curve's loose box
     /// is not already inside its vertices' box), so a test can check that a B-rep's tight
@@ -864,6 +889,9 @@ impl WorkCounters {
         self.apart_unions.set(0);
         self.volume_sign_decisions.set(0);
         self.move_trim_bisection_pieces.set(0);
+        self.trim_bound_pieces.set(0);
+        self.psi_points.set(0);
+        self.trim_raise_bounds.set(0);
         self.edge_tight_box_solves.set(0);
         self.fit_gap_calcs.set(0);
         self.ball_sections.set(0);
@@ -873,6 +901,23 @@ impl WorkCounters {
     pub(crate) fn add_edge_tight_box_solve(&self) {
         self.edge_tight_box_solves
             .set(self.edge_tight_box_solves.get().saturating_add(1));
+    }
+
+    /// Counts `pieces` bisection pieces evaluated by a trim pair's bound.
+    pub(crate) fn add_trim_bound_pieces(&self, pieces: u64) {
+        self.trim_bound_pieces
+            .set(self.trim_bound_pieces.get().saturating_add(pieces));
+    }
+
+    /// Counts `points` points of a fitted trim reparametrisation.
+    pub(crate) fn add_psi_points(&self, points: u64) {
+        self.psi_points.set(self.psi_points.get().saturating_add(points));
+    }
+
+    /// Counts one proved trim raise that bounded its trim.
+    pub(crate) fn add_trim_raise_bound(&self) {
+        self.trim_raise_bounds
+            .set(self.trim_raise_bounds.get().saturating_add(1));
     }
 
     /// Counts `pieces` bisection pieces evaluated while certifying a moved trim's gap.
