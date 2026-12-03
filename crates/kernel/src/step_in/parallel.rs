@@ -33,6 +33,9 @@ pub(super) struct Part {
     pub refused: Option<String>,
     /// SMLib edges the export split because only sheet faces use them more than twice (each once).
     pub split_edges: usize,
+    /// The distance uncertainty (mm) the file states for the context the part was read in, if
+    /// any: the most the import's bad-gap repair covers ([`heal`]).
+    pub uncertainty: Option<f64>,
 }
 
 /// A prepared instance.
@@ -303,7 +306,7 @@ pub(super) fn prepare(ex: &Exchange, job: &Job) -> Prepared {
             if ex.get(*item).is_some_and(super::tessellated::is_item) {
                 let body = super::tessellated::read(ex, *item, units.units.len).map_err(|msg| Failure { read: true, msg })?;
                 let closed = body.is_closed_mesh();
-                (Arc::new(Part { body, closed, file_faces: 0, face_origin: Vec::new(), refused: None, split_edges: 0 }), Some(Vec::new()))
+                (Arc::new(Part { body, closed, file_faces: 0, face_origin: Vec::new(), refused: None, split_edges: 0, uncertainty: None }), Some(Vec::new()))
             } else {
                 let read = || {
                     smlib_part(ex, *item, *units).or_else(|refused| {
@@ -313,10 +316,11 @@ pub(super) fn prepare(ex: &Exchange, job: &Job) -> Prepared {
                         surface_part(ex, *item, *units, refused)
                     })
                 };
-                let (part, read) = match solidcraft_smlib::stop::token() {
+                let (mut part, read) = match solidcraft_smlib::stop::token() {
                     Some(token) => solidcore_ops::cancel::within(&token, read),
                     None => read(),
                 }?;
+                part.uncertainty = units.uncertainty;
                 (Arc::new(part), Some(read))
             }
         }
@@ -368,25 +372,71 @@ pub(super) enum Healed {
 
 /// A part whose check fails, healed of its tolerance-scale defects
 /// ([`crate::heal_tolerance_defects`]) when that can be proved and leaves the check failing
-/// fewer tests: a new part, with its body and its faces' file faces (the heal only removes
-/// faces) replaced. Otherwise [`Healed`] says why not. `own` is SMLib's check of `part.body`
-/// when the import already ran it ([`crate::tolerance_heal::heal_given_check`]; `None`: the heal
-/// runs it when it needs it).
+/// fewer tests, then of its bad gaps within the file's stated uncertainty
+/// ([`crate::tolerance_heal::repair_bad_gaps`], #25006) where the check still fails: a new
+/// part, with its body and its faces' file faces (the heals only remove faces) replaced.
+/// Otherwise [`Healed`] says why not. `own` is SMLib's check of `part.body` when the import
+/// already ran it ([`crate::tolerance_heal::heal_given_check`]; `None`: the heal runs it when it
+/// needs it).
+///
+/// The bad-gap repair is Repair's step 0b, under the same rule: each gap it covers is a
+/// certified bound, and it is kept only where SMLib takes the body and its check fails fewer
+/// tests and no kind of test more often. At import it covers no gap wider than the file's own
+/// uncertainty (Repair's default is 0.2 mm): a gap the file says it cannot resolve is the
+/// file's, not a defect of the part. A file that states no uncertainty gets no gap repair.
 pub(super) fn heal(part: &Part, item: u64, own: Option<&crate::CheckFailure>) -> Healed {
-    let (body, heal) = match crate::tolerance_heal::heal_given_check(&part.body, own) {
-        Ok(Some(healed)) => healed,
-        Ok(None) => return Healed::NotKept,
+    let tolerance_heal = match crate::tolerance_heal::heal_given_check(&part.body, own) {
+        Ok(healed) => healed,
         Err(KernelError::Heal(crate::HealFailure::Stopped)) => return Healed::Stopped,
         Err(e) => return Healed::CouldNotRun(e),
     };
-    let Some(face_origin) = heal.face_source.iter().map(|&f| part.face_origin.get(f).copied()).collect::<Option<Vec<u64>>>() else {
+    // What the tolerance heal kept: the body, what it says, its check, and each face's face of
+    // the part as read.
+    let (mut body, mut notes, mut check, face_source) = match tolerance_heal {
+        Some((body, heal)) => (Some(body), vec![heal.summary()], heal.check, heal.face_source),
+        None => (None, Vec::new(), own.cloned(), (0..part.body.face_count()).collect()),
+    };
+    if let Some(max_gap) = part.uncertainty.filter(|u| u.is_finite() && *u > 0.0)
+        && check.is_some()
+    {
+        let from = body.as_ref().unwrap_or(&part.body);
+        if from.smlib().is_ok() {
+            match crate::tolerance_heal::repair_bad_gaps(from, max_gap, check.as_ref()) {
+                Ok(crate::tolerance_heal::GapRepairOutcome::Healed(repaired, gaps)) if repaired.face_count() == from.face_count() => {
+                    notes.push(format!("bad gaps covered within the file's uncertainty of {max_gap:.2e} mm: {}", gaps.summary()));
+                    check = gaps.check;
+                    body = Some(*repaired);
+                }
+                Ok(crate::tolerance_heal::GapRepairOutcome::Healed(..)) => {
+                    log::debug!(target: "step", "the bad-gap repair of item #{item} not kept: it changed the part's faces");
+                }
+                Ok(crate::tolerance_heal::GapRepairOutcome::Unchanged { .. }) => {}
+                Err(KernelError::Heal(crate::HealFailure::Stopped)) => return Healed::Stopped,
+                // A panic in the repair is the kernel's internal error: reported as the tolerance
+                // heal's is where nothing was healed, else the tolerance heal stands.
+                Err(e @ KernelError::Internal(_)) if body.is_none() => return Healed::CouldNotRun(e),
+                Err(e @ KernelError::Internal(_)) => log::warn!(target: "step", "the bad-gap repair of item #{item} failed: {e}"),
+                // A repair that cannot run leaves the part as the tolerance heal left it.
+                Err(e) => log::debug!(target: "step", "the bad-gap repair of item #{item} could not run: {e}"),
+            }
+        }
+    }
+    let Some(body) = body else { return Healed::NotKept };
+    let Some(face_origin) = face_source.iter().map(|&f| part.face_origin.get(f).copied()).collect::<Option<Vec<u64>>>() else {
         return Healed::CouldNotRun(KernelError::Heal(crate::HealFailure::CouldNotRun(format!(
             "the heal of item #{item} named a face the part does not have"
         ))));
     };
-    let healed =
-        Part { body, closed: part.closed, file_faces: part.file_faces, face_origin, refused: part.refused.clone(), split_edges: part.split_edges };
-    Healed::Kept(Box::new(healed), format!("healed SMLib's check failures: {}", heal.summary()), heal.check, heal.face_source)
+    let healed = Part {
+        body,
+        closed: part.closed,
+        file_faces: part.file_faces,
+        face_origin,
+        refused: part.refused.clone(),
+        split_edges: part.split_edges,
+        uncertainty: part.uncertainty,
+    };
+    Healed::Kept(Box::new(healed), format!("healed SMLib's check failures: {}", notes.join("; then ")), check, face_source)
 }
 
 /// The part's body where its instance goes: the very same body at the identity (it keeps the
@@ -485,7 +535,7 @@ fn record_part_with(
     // The file's faces are the record's, however many faces SMLib's body has.
     let file_faces = face_origin.len();
     let face_origin = of_record.iter().map(|f| face_origin.get(*f).copied()).collect::<Option<Vec<u64>>>().ok_or_else(renumbered)?;
-    Ok(Part { body, closed: !sheet, file_faces, face_origin, refused: None, split_edges })
+    Ok(Part { body, closed: !sheet, file_faces, face_origin, refused: None, split_edges, uncertainty: None })
 }
 
 fn renumbered() -> Failure {
@@ -716,6 +766,7 @@ fn stitched_part(pieces: &[(u64, Body)], file_faces: usize, refused: &str) -> cr
             face_origin: vec![*face],
             refused: Some(refused.to_string()),
             split_edges: 0,
+            uncertainty: None,
         });
     }
     let tol = 10.0 * pieces.iter().map(|(_, b)| b.tolerance()).fold(0.0, f64::max);
@@ -734,7 +785,7 @@ fn stitched_part(pieces: &[(u64, Body)], file_faces: usize, refused: &str) -> cr
         .filter(|o| o.len() == body.face_count())
         .ok_or_else(|| KernelError::Failed("a stitched face from no one face".into()))?;
     let closed = !body.is_surface();
-    Ok(Part { body, closed, file_faces, face_origin, refused: Some(refused.to_string()), split_edges: 0 })
+    Ok(Part { body, closed, file_faces, face_origin, refused: Some(refused.to_string()), split_edges: 0, uncertainty: None })
 }
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]

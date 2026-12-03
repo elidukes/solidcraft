@@ -223,6 +223,12 @@ area_mm2 = 96761.245
 blessed = "2026-12-03: #10788: equals the volume the AP203 export of the same part states (8.326391158987 in3 = 136445.105 mm3) and nist_ftc_09_ap203, which passes"
 
 [[file]]
+name = "nist_ftc_11_ap242_e2"
+source = "nist-pmi"
+path = "NIST-PMI-STEP-Files/nist_ftc_11_asme1_ap242-e2.stp"
+sha256 = "20a92edf514ae0989d556f9c7b9f065aed741cfbb361b7fe4cb7938a1eb5c232"
+
+[[file]]
 name = "nist_stc_06_ap242_e3"
 source = "nist-pmi"
 path = "NIST-PMI-STEP-Files/nist_stc_06_asme1_ap242-e3.stp"

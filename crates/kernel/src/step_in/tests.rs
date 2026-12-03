@@ -1837,6 +1837,7 @@ fn check_job(body: &Body, name: &str, times: usize) -> checks::Job {
         face_origin: (0..n as u64).collect(),
         refused: None,
         split_edges: 0,
+        uncertainty: None,
     });
     checks::Job {
         item: 101,
@@ -6679,11 +6680,14 @@ fn hair_step_step_file(step: f64, gap: f64, accuracy: f64) -> String {
 /// The heal at import is honest about what it cannot do: the hair step itself is read at a
 /// finer tolerance (the reader's own answer to edges shorter than the stated tolerance), so it
 /// imports clean and nothing is healed, and so does a corner off its edges by a gap the stated
-/// tolerance covers as the kernel's check takes it (a quarter of it, #22579); with a corner off
-/// its edges past that (SMLib's pointer stage fails it, which no tolerance-scale heal reaches) it
-/// still needs repair, and no heal is claimed.
+/// tolerance covers as the kernel's check takes it (a quarter of it, #22579). A corner off its
+/// edges past that, but within the stated uncertainty, fails SMLib's Bad Gap tests, which no
+/// tolerance-scale heal reaches: the bad-gap repair covers it (#25006, as Repair's step 0b
+/// does), the part passes the check, and the import says what was healed. A corner off its
+/// edges past the stated uncertainty is the file's own defect: it still needs repair, and no
+/// heal is claimed.
 #[test]
-fn a_hair_step_file_imports_clean_and_a_real_gap_still_needs_repair() {
+fn a_hair_step_file_imports_clean_and_a_corner_gap_heals_within_the_stated_uncertainty() {
     let healed = |imp: &StepImport| imp.warnings.iter().any(|w| w.contains("healed SMLib's check failures"));
     let needs = |imp: &StepImport| imp.report.issues.iter().any(|i| matches!(i.kind, IssueKind::NeedsRepair));
     for (gap, accuracy) in [(0.0, 1e-3), (1e-4, 1e-3), (2.4e-4, 1e-3), (1e-4, 5e-4)] {
@@ -6693,6 +6697,17 @@ fn a_hair_step_file_imports_clean_and_a_real_gap_still_needs_repair() {
         assert_eq!(crate::validation::failing_check(&clean.bodies[0].body).unwrap(), None, "{gap} {accuracy}");
     }
     for (gap, accuracy) in [(2.6e-4, 1e-3), (4e-4, 1e-3), (4e-4, 5e-4), (6e-4, 1e-3)] {
+        let imp = step_import(&hair_step_step_file(3e-4, gap, accuracy)).unwrap();
+        assert_eq!(imp.bodies.len(), 1);
+        assert!(!needs(&imp) && healed(&imp), "{gap} {accuracy}: {:?}", imp.warnings);
+        assert!(imp.warnings.iter().any(|w| w.contains("bad gaps covered within the file's uncertainty")), "{gap} {accuracy}: {:?}", imp.warnings);
+        assert_eq!(crate::validation::failing_check(&imp.bodies[0].body).unwrap(), None, "{gap} {accuracy}");
+        // the repair moves the corner and grows tolerances by at most the gap: the box's volume
+        // stays within the corner's reach of the file's
+        let v = measure(&imp.bodies[0].body).unwrap().volume;
+        assert!((v - 1000.0 - 50.0 * 3e-4).abs() <= 300.0 * gap, "{gap} {accuracy}: {v}");
+    }
+    for (gap, accuracy) in [(2e-3, 1e-3), (1.2e-3, 5e-4)] {
         let imp = step_import(&hair_step_step_file(3e-4, gap, accuracy)).unwrap();
         assert!(needs(&imp) && !healed(&imp), "{gap} {accuracy}: {:?}", imp.warnings);
         assert!(crate::validation::failing_check(&imp.bodies[0].body).unwrap().is_some());
@@ -6733,7 +6748,7 @@ fn an_imported_part_whose_check_fails_is_healed_where_it_is_read() {
     let faces = body.face_count();
     assert_eq!(faces, 8);
     let origin: Vec<u64> = (100..100 + faces as u64).collect();
-    let part = Part { body, closed: true, file_faces: faces, face_origin: origin.clone(), refused: None, split_edges: 0 };
+    let part = Part { body, closed: true, file_faces: faces, face_origin: origin.clone(), refused: None, split_edges: 0, uncertainty: None };
     let read = heal(&part, 7, None);
     assert_eq!(part.body.record(), &source, "the part read stays as it was");
     let Healed::Kept(part, note, check, face_source) = read else { panic!("kept") };
@@ -6773,7 +6788,7 @@ fn an_imported_part_whose_check_fails_is_healed_where_it_is_read() {
     // a part whose check passes is left as it is, with no note
     let clean = hair_step_body(3e-3, 1e-3);
     assert_eq!(crate::validation::failing_check(&clean).unwrap(), None);
-    let part = Part { body: clean, closed: true, file_faces: 8, face_origin: origin.clone(), refused: None, split_edges: 0 };
+    let part = Part { body: clean, closed: true, file_faces: 8, face_origin: origin.clone(), refused: None, split_edges: 0, uncertainty: None };
     assert!(matches!(heal(&part, 7, None), Healed::NotKept));
 }
 

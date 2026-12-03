@@ -8,8 +8,8 @@
 //! the parts were read, whichever thread finished first, so a window shows the same warnings in
 //! the same order every time.
 //!
-//! A part whose check fails is then healed of its tolerance-scale defects
-//! ([`super::parallel::heal`]), in the same run: decided by the part's own check, as the file
+//! A part whose check fails is then healed of its tolerance-scale defects, and of its bad gaps
+//! within the file's stated uncertainty ([`super::parallel::heal`]), in the same run: decided by the part's own check, as the file
 //! defines it, so it is the part every instance shares that is healed or not, whichever instance
 //! was read first. Each of its instances is the healed part placed ([`ImportHeals`]), and each
 //! class of its placements is checked again on it, so the warnings are the healed parts'. The
