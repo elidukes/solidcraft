@@ -1891,7 +1891,13 @@ impl Surface {
             Some(i) => [i.min() * speed, i.max() * speed],
             None => [f64::NEG_INFINITY, f64::INFINITY],
         };
-        super::super::line_implicit::proves_miss(&support.implicit(), line_point, unit, [lo, hi], distance_tolerance)
+        super::super::line_implicit::proves_miss(
+            &support.implicit(),
+            line_point,
+            unit,
+            [lo, hi],
+            distance_tolerance,
+        )
     }
 
     /// `SmSurface::GlobalLineIntersect` (the base body): the line can be a ray
@@ -2187,6 +2193,38 @@ impl Surface {
             fire_ray,
             distance_tolerance,
             operand_interval,
+        )
+    }
+
+    /// Not upstream, tests only: [`Surface::base_global_line_intersect`] without the closed-form
+    /// miss, for the solver's own tests in this module's files. Those need lines the closed form
+    /// would answer before the solve runs (a clean miss through a torus's hole).
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn line_solve_without_closed_form<O: SolutionObject>(
+        &self,
+        k: &Kernel,
+        surface: O,
+        uv_domain: &Extent2d,
+        line_point: Point3,
+        line_vector: Vec3,
+        line_interval: Option<&Extent1d>,
+        fire_ray: bool,
+        distance_tolerance: f64,
+    ) -> Result<SolutionArray<O>> {
+        self.line_solve_unguarded(
+            k,
+            Some(surface),
+            LineCacheSource::Fresh,
+            None,
+            None,
+            uv_domain,
+            line_point,
+            line_vector,
+            line_interval,
+            fire_ray,
+            distance_tolerance,
+            None,
         )
     }
 
@@ -4938,6 +4976,7 @@ pub fn intersect_srf_bndry_crv(
 mod tests {
     use super::*;
     use crate::geom::vector3d::Vec3;
+    use crate::surface::implicit::{AnalyticSupport, Implicit};
 
     /// Not upstream: a line the closed form proves a miss of a cylinder, cone, sphere or torus
     /// gets the base solve's answer (none) without the solve, and every other line the base
@@ -4950,27 +4989,36 @@ mod tests {
         use crate::surface::cone::Cone;
         use crate::surface::sphere::{Sphere, SphereOptions};
         use crate::surface::torus::{Torus, TorusOptions};
+        type Case = (Surface, Vec3, f64, Vec<(Vec3, Vec3)>);
         let k = Kernel::default();
-        let (x, y, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let (x, y, z) = (
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        );
         let o = Vec3::new(3.0, -2.0, 1.0);
         let cone_place = Axis2Placement::new(o, x, y);
         // (surface, a point at its middle, its size, the special lines through it)
-        let cases: Vec<(Surface, Vec3, f64, Vec<(Vec3, Vec3)>)> = vec![
+        let cases: Vec<Case> = vec![
             (
-                Surface::from(Cone::new_cylinder_bounded(o, x, y, 5.0, 0.0, 360.0, 10.0, false, false, false)),
+                Surface::from(Cone::new_cylinder_bounded(
+                    o, x, y, 5.0, 0.0, 360.0, 10.0, false, false, false,
+                )),
                 o + z * 5.0,
                 10.0,
                 vec![
-                    (o + y * 5.0 + z * 4.0, x),           // tangent
-                    (o + y * (5.0 + 1e-7) + z * 4.0, x),  // a near miss past the tolerance
-                    (o + z * 4.0 - x * 9.0, x),           // through the axis
-                    (o + x * 5.0, z),                     // a ruling
-                    (o + x * 3.0, z),                     // along the axis inside
-                    (o + x * 8.0, z),                     // along the axis outside
+                    (o + y * 5.0 + z * 4.0, x),          // tangent
+                    (o + y * (5.0 + 1e-7) + z * 4.0, x), // a near miss past the tolerance
+                    (o + z * 4.0 - x * 9.0, x),          // through the axis
+                    (o + x * 5.0, z),                    // a ruling
+                    (o + x * 3.0, z),                    // along the axis inside
+                    (o + x * 8.0, z),                    // along the axis outside
                 ],
             ),
             (
-                Surface::from(Cone::create_canonical(&k, &cone_place, 1.0, 6.0, 10.0, false, false).unwrap()),
+                Surface::from(
+                    Cone::create_canonical(&k, &cone_place, 1.0, 6.0, 10.0, false, false).unwrap(),
+                ),
                 o + z * 5.0,
                 10.0,
                 vec![
@@ -4989,29 +5037,46 @@ mod tests {
                         y,
                         Extent2d::from_bounds(0.0, -90.0, 360.0, 90.0),
                         4.0,
-                        SphereOptions { swap_uv: false, inside_out: false, circle_nurb: None },
+                        SphereOptions {
+                            swap_uv: false,
+                            inside_out: false,
+                            circle_nurb: None,
+                        },
                     )
                     .unwrap(),
                 ),
                 o,
                 8.0,
-                vec![(o - x * 9.0, x), (o + y * 4.0 - x * 9.0, x), (o + y * (4.0 + 1e-7) - x * 9.0, x)],
+                vec![
+                    (o - x * 9.0, x),
+                    (o + y * 4.0 - x * 9.0, x),
+                    (o + y * (4.0 + 1e-7) - x * 9.0, x),
+                ],
             ),
             (
                 Surface::from(
-                    Torus::new(&k, o, x, y, Extent2d::from_bounds(0.0, 0.0, 360.0, 360.0), 5.0, 1.0, TorusOptions::default())
-                        .unwrap(),
+                    Torus::new(
+                        &k,
+                        o,
+                        x,
+                        y,
+                        Extent2d::from_bounds(0.0, 0.0, 360.0, 360.0),
+                        5.0,
+                        1.0,
+                        TorusOptions::default(),
+                    )
+                    .unwrap(),
                 ),
                 o,
                 12.0,
                 vec![
-                    (o - x * 9.0, x),                     // the midplane: 4 roots
-                    (o + z * 0.5 - x * 9.0, x),           // above it: 4 roots
-                    (o + y * 5.0 - x * 9.0, x),           // across the tube only: 2 roots
-                    (o + z * 1.0 - x * 9.0, x),           // the top: 2 tangent clusters
-                    (o + z * 2.0 - x * 9.0, x),           // over it: none
-                    (o - z * 9.0, z),                     // the axis, through the hole: none
-                    (o + y * 2.0 - x * 9.0, x),           // grazing the inner wall
+                    (o - x * 9.0, x),           // the midplane: 4 roots
+                    (o + z * 0.5 - x * 9.0, x), // above it: 4 roots
+                    (o + y * 5.0 - x * 9.0, x), // across the tube only: 2 roots
+                    (o + z * 1.0 - x * 9.0, x), // the top: 2 tangent clusters
+                    (o + z * 2.0 - x * 9.0, x), // over it: none
+                    (o - z * 9.0, z),           // the axis, through the hole: none
+                    (o + y * 2.0 - x * 9.0, x), // grazing the inner wall
                 ],
             ),
         ];
@@ -5027,8 +5092,11 @@ mod tests {
         };
         let tol = 1e-6;
         let mut lines = 0_u64;
+        // (proved misses where the base solve itself fails: checked on their own)
+        let mut solve_failed = 0_u64;
         for (n, (s, mid, size, special)) in cases.iter().enumerate() {
             let dom = s.natural_uv_domain_with_nurb(&k).unwrap();
+            let implicit = AnalyticSupport::of(s).unwrap().implicit();
             let mut all: Vec<(Vec3, Vec3)> = special.clone();
             for _ in 0..60 {
                 let p = *mid + Vec3::new(rnd(), rnd(), rnd()) * (1.5 * size);
@@ -5040,7 +5108,11 @@ mod tests {
             for (p, d) in all {
                 let ivl = Extent1d::from_min_max(-0.5 * size, 2.0 * size);
                 for (interval, ray) in [(None, false), (Some(&ivl), false), (None, true)] {
-                    let a = s.global_line_intersect_in::<NoObject>(&k, None, None, &dom, p, d, interval, ray, tol);
+                    let before = k.work_counters.line_closed_form_misses();
+                    let a = s.global_line_intersect_in::<NoObject>(
+                        &k, None, None, &dom, p, d, interval, ray, tol,
+                    );
+                    let proved = k.work_counters.line_closed_form_misses() > before;
                     let b = s.line_solve_unguarded::<NoObject>(
                         &k,
                         None,
@@ -5056,8 +5128,22 @@ mod tests {
                         None,
                     );
                     match (a, b) {
-                        (Ok(a), Ok(b)) => assert_eq!(a.as_slice(), b.as_slice(), "case {n}: {p:?} {d:?} {interval:?} {ray}"),
+                        (Ok(a), Ok(b)) => assert_eq!(
+                            a.as_slice(),
+                            b.as_slice(),
+                            "case {n}: {p:?} {d:?} {interval:?} {ray}"
+                        ),
                         (Err(_), Err(_)) => {}
+                        // the base solve fails where the closed form proves the miss (seen on
+                        // NIST parts too): the miss is checked on its own, by the line's gap to
+                        // the whole surface
+                        (Ok(a), Err(_)) if proved && a.as_slice().is_empty() => {
+                            assert!(
+                                clear_of(&implicit, p, d, interval, *mid, *size, tol),
+                                "case {n}: {p:?} {d:?} {interval:?} {ray}: a proved miss meets"
+                            );
+                            solve_failed += 1;
+                        }
                         (a, b) => panic!("case {n}: {p:?} {d:?}: {a:?} against {b:?}"),
                     }
                     lines += 1;
@@ -5066,6 +5152,75 @@ mod tests {
         }
         let misses = k.work_counters.line_closed_form_misses();
         assert!(misses > 0 && misses < lines, "{misses} of {lines}");
+        // (some proved misses are also the base solve's own answer, not only its failures)
+        assert!(
+            solve_failed < misses,
+            "{solve_failed} of {misses} misses where the solve fails"
+        );
+    }
+
+    /// Not upstream: the gap from `x` to the whole surface `i` (both nappes of a cone), signed:
+    /// it changes sign where a line crosses the surface, and its size is at least the distance.
+    fn signed_gap(i: &Implicit, x: Vec3) -> f64 {
+        let about = |o: Vec3, axis: Vec3| {
+            let v = x - o;
+            let h = v.dot(axis);
+            (h, (v - axis * h).length())
+        };
+        match *i {
+            Implicit::Sphere { centre, radius } => (x - centre).length() - radius,
+            Implicit::Cone {
+                origin,
+                axis,
+                radius,
+                tan_angle,
+            } => {
+                let (h, rho) = about(origin, axis);
+                rho - (radius + tan_angle * h).abs()
+            }
+            Implicit::Torus {
+                centre,
+                axis,
+                major,
+                minor,
+            } => {
+                let (h, rho) = about(centre, axis);
+                ((rho - major) * (rho - major) + h * h).sqrt() - minor
+            }
+            Implicit::Plane { .. } => f64::NAN,
+        }
+    }
+
+    /// Not upstream: the line `p + s d` over `interval` (the whole line without one) keeps clear
+    /// of the whole surface `i` where it passes within `3 size` of `mid`. At steps of
+    /// `size / 20000`, the signed gap keeps one sign and stays above `tol`. A crossing changes
+    /// the sign, and a tangency brings the gap near 0. The closed form proves more than `4 tol`.
+    fn clear_of(
+        i: &Implicit,
+        p: Vec3,
+        d: Vec3,
+        interval: Option<&Extent1d>,
+        mid: Vec3,
+        size: f64,
+        tol: f64,
+    ) -> bool {
+        let speed = d.length();
+        let u = d / speed;
+        let at = (mid - p).dot(u);
+        let (mut lo, mut hi) = (at - 3.0 * size, at + 3.0 * size);
+        if let Some(iv) = interval {
+            lo = lo.max(iv.min() * speed);
+            hi = hi.min(iv.max() * speed);
+        }
+        if lo > hi {
+            return true;
+        }
+        let steps = 120_000_u32;
+        let side = signed_gap(i, p + u * lo).signum();
+        (0..=steps).all(|j| {
+            let t = lo + (hi - lo) * f64::from(j) / f64::from(steps);
+            signed_gap(i, p + u * t) * side > tol
+        })
     }
 
     /// The fillet's rational patch of #17356 (its base surface, in world coordinates): a line from

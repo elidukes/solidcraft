@@ -3298,28 +3298,32 @@ mod tests {
     /// distance every leaf and subtree whose box the line misses: a slab or sphere test,
     /// which made the side record undecided over the whole line until the culled strips were
     /// enclosed. Each strip is now excluded by distance, and the record is complete.
+    ///
+    /// Not upstream: the torus's closed form proves this line a miss before any solve runs, so
+    /// the traversal is tested without it (`line_solve_without_closed_form`). The closed form's
+    /// own answer, with no strip cut, is the same: none, and complete.
     #[test]
     fn a_solve_whose_culled_strips_are_excluded_is_complete() {
         let k = Kernel::default();
         let s = torus(&k);
         let domain = s.natural_uv_domain_with_nurb(&k).unwrap();
+        let (p, d) = (Vec3::new(0.0, 24.0, -10.0), Vec3::new(0.0, 0.0, 20.0));
         k.work_counters.reset();
         let sols = s
-            .base_global_line_intersect::<H>(
-                &k,
-                H(0),
-                &domain,
-                Vec3::new(0.0, 24.0, -10.0),
-                Vec3::new(0.0, 0.0, 20.0),
-                None,
-                false,
-                1.0e-6,
-            )
+            .line_solve_without_closed_form::<H>(&k, H(0), &domain, p, d, None, false, 1.0e-6)
             .unwrap();
         assert_eq!(sols.len(), 0);
         assert!(k.work_counters.line_strips() > 0);
         assert_eq!(k.work_counters.line_strips_at_limit(), 0);
         assert_eq!(sols.side_record(), &SideRecord::Complete);
+        k.work_counters.reset();
+        let proved = s
+            .base_global_line_intersect::<H>(&k, H(0), &domain, p, d, None, false, 1.0e-6)
+            .unwrap();
+        assert_eq!(proved.len(), 0);
+        assert_eq!(proved.side_record(), &SideRecord::Complete);
+        assert_eq!(k.work_counters.line_closed_form_misses(), 1);
+        assert_eq!(k.work_counters.line_strips(), 0);
     }
 
     /// The side record a solve returns is in the line's own parameter: the solver runs on

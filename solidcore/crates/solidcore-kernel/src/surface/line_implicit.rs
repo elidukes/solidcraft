@@ -72,8 +72,8 @@ pub(crate) fn line_meets(surface: &Implicit, origin: Vec3, unit: Vec3, tol: f64)
             origin: o,
             axis,
             radius,
-            tan_angle,
-        } if tan_angle == 0.0 => cylinder(origin, unit, o, axis, radius, tol),
+            tan_angle: 0.0,
+        } => cylinder(origin, unit, o, axis, radius, tol),
         Implicit::Cone {
             origin: o,
             axis,
@@ -119,8 +119,16 @@ pub(crate) fn whole_distance(surface: &Implicit, x: Vec3) -> f64 {
 /// within the reach (it would be a meet), so within `[lo, hi]` it is least at an end. A line
 /// on the surface is never a miss.
 #[must_use]
-pub(crate) fn proves_miss(surface: &Implicit, origin: Vec3, unit: Vec3, [lo, hi]: [f64; 2], tol: f64) -> bool {
-    if !(lo <= hi) || !(tol >= 0.0) {
+pub(crate) fn proves_miss(
+    surface: &Implicit,
+    origin: Vec3,
+    unit: Vec3,
+    [lo, hi]: [f64; 2],
+    tol: f64,
+) -> bool {
+    // (false for a NaN end or tolerance too: no miss is proved then)
+    let ordered = lo <= hi && tol >= 0.0;
+    if !ordered {
         return false;
     }
     let reach = 4.0 * tol + 64.0 * f64::EPSILON * (1.0 + size(surface) + origin.length());
@@ -405,9 +413,7 @@ fn torus(
         if !on(turn) {
             continue;
         }
-        let grazed = roots
-            .iter()
-            .any(|&x| x == turn || on(0.5 * (x + turn)));
+        let grazed = roots.iter().any(|&x| x == turn || on(0.5 * (x + turn)));
         if !grazed {
             meets.push(Meet {
                 s: sq + turn,
@@ -459,13 +465,49 @@ mod tests {
         };
         let tol = 1e-6;
         let inf = [f64::NEG_INFINITY, f64::INFINITY];
-        assert!(proves_miss(&ball, v(-9.0, 4.0 + 10.0 * tol, 0.0), v(1.0, 0.0, 0.0), inf, tol));
-        assert!(!proves_miss(&ball, v(-9.0, 4.0 + 2.0 * tol, 0.0), v(1.0, 0.0, 0.0), inf, tol));
+        assert!(proves_miss(
+            &ball,
+            v(-9.0, 4.0 + 10.0 * tol, 0.0),
+            v(1.0, 0.0, 0.0),
+            inf,
+            tol
+        ));
+        assert!(!proves_miss(
+            &ball,
+            v(-9.0, 4.0 + 2.0 * tol, 0.0),
+            v(1.0, 0.0, 0.0),
+            inf,
+            tol
+        ));
         // through the centre: crossings at s = 5 and 13
-        assert!(!proves_miss(&ball, v(-9.0, 0.0, 0.0), v(1.0, 0.0, 0.0), inf, tol));
-        assert!(proves_miss(&ball, v(-9.0, 0.0, 0.0), v(1.0, 0.0, 0.0), [-3.0, 4.9], tol));
-        assert!(!proves_miss(&ball, v(-9.0, 0.0, 0.0), v(1.0, 0.0, 0.0), [-3.0, 5.0 - tol], tol));
-        assert!(proves_miss(&ball, v(-9.0, 0.0, 0.0), v(1.0, 0.0, 0.0), [5.1, 12.9], tol));
+        assert!(!proves_miss(
+            &ball,
+            v(-9.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            inf,
+            tol
+        ));
+        assert!(proves_miss(
+            &ball,
+            v(-9.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            [-3.0, 4.9],
+            tol
+        ));
+        assert!(!proves_miss(
+            &ball,
+            v(-9.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            [-3.0, 5.0 - tol],
+            tol
+        ));
+        assert!(proves_miss(
+            &ball,
+            v(-9.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            [5.1, 12.9],
+            tol
+        ));
         let cyl = Implicit::Cone {
             origin: v(0.0, 0.0, 0.0),
             axis: Z,
@@ -494,7 +536,13 @@ mod tests {
         assert!(cone.distance(v(1.0 + 1e-9, 0.0, -4.0)) > 1.0);
         let m = ss(&line_meets(&cone, p, v(0.0, 1.0, 0.0), 1e-6));
         assert!(!m.is_empty(), "{m:?}");
-        assert!(!proves_miss(&cone, p, v(0.0, 1.0, 0.0), [f64::NEG_INFINITY, f64::INFINITY], 1e-6));
+        assert!(!proves_miss(
+            &cone,
+            p,
+            v(0.0, 1.0, 0.0),
+            [f64::NEG_INFINITY, f64::INFINITY],
+            1e-6
+        ));
     }
 
     #[test]
@@ -506,11 +554,21 @@ mod tests {
             tan_angle: 0.0,
         };
         // along x at y = 2 + 3 from x = -10: crosses at x = 1 -+ 4, s = 7 and 15
-        let m = ss(&line_meets(&cyl, v(-10.0, 5.0, 7.0), v(1.0, 0.0, 0.0), 1e-9));
+        let m = ss(&line_meets(
+            &cyl,
+            v(-10.0, 5.0, 7.0),
+            v(1.0, 0.0, 0.0),
+            1e-9,
+        ));
         assert_eq!(m.len(), 2);
         assert!(close(m[0].0, 7.0) && close(m[1].0, 15.0), "{m:?}");
         // tangent at y = 2 + 5: one touch at x = 1, s = 11
-        let m = ss(&line_meets(&cyl, v(-10.0, 7.0, 7.0), v(1.0, 0.0, 0.0), 1e-9));
+        let m = ss(&line_meets(
+            &cyl,
+            v(-10.0, 7.0, 7.0),
+            v(1.0, 0.0, 0.0),
+            1e-9,
+        ));
         assert_eq!(m, vec![(11.0, true)]);
         // a ruling is coincident; a parallel line off it misses
         assert_eq!(
@@ -546,7 +604,12 @@ mod tests {
         let m = ss(&line_meets(&cone, v(1.0, 0.0, -5.0), Z, 1e-9));
         assert!(close(m[0].0, 4.0) && close(m[1].0, 6.0), "{m:?}");
         // a line through the apex across the axis meets it once, at the apex, as a touch
-        let m = ss(&line_meets(&cone, v(-3.0, 0.0, 0.0), v(1.0, 0.0, 0.0), 1e-9));
+        let m = ss(&line_meets(
+            &cone,
+            v(-3.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            1e-9,
+        ));
         assert_eq!(m, vec![(3.0, true)]);
     }
 
@@ -587,21 +650,34 @@ mod tests {
         let m = ss(&line_meets(&tor, v(-5.0, 0.0, 1.0), x, 1e-9));
         assert!(!m.is_empty(), "{m:?}");
         assert!(
-            m.iter().all(|g| (g.0 - 2.0).abs() < 1e-4 || (g.0 - 8.0).abs() < 1e-4),
+            m.iter()
+                .all(|g| (g.0 - 2.0).abs() < 1e-4 || (g.0 - 8.0).abs() < 1e-4),
             "{m:?}"
         );
-        assert!(m.iter().any(|g| (g.0 - 2.0).abs() < 1e-4) && m.iter().any(|g| (g.0 - 8.0).abs() < 1e-4));
+        assert!(
+            m.iter().any(|g| (g.0 - 2.0).abs() < 1e-4)
+                && m.iter().any(|g| (g.0 - 8.0).abs() < 1e-4)
+        );
         assert!(ss(&line_meets(&tor, v(-5.0, 0.0, 2.0), x, 1e-9)).is_empty());
         // the line y = 2 in the midplane is tangent to the inner wall at x = 0 (s = 5) and
         // crosses the outer wall at x = -+sqrt(12)
         let m = ss(&line_meets(&tor, v(-5.0, 2.0, 0.0), x, 1e-9));
         let r12 = 12.0_f64.sqrt();
-        assert!(close(m[0].0, 5.0 - r12) && close(m[m.len() - 1].0, 5.0 + r12), "{m:?}");
-        assert!(m[1..m.len() - 1].iter().all(|g| (g.0 - 5.0).abs() < 1e-4) && m.len() >= 3, "{m:?}");
+        assert!(
+            close(m[0].0, 5.0 - r12) && close(m[m.len() - 1].0, 5.0 + r12),
+            "{m:?}"
+        );
+        assert!(
+            m[1..m.len() - 1].iter().all(|g| (g.0 - 5.0).abs() < 1e-4) && m.len() >= 3,
+            "{m:?}"
+        );
         // a near miss: the line over the top at height 1 + 5e-10 passes within 1e-9: touches
         let m = ss(&line_meets(&tor, v(-5.0, 0.0, 1.0 + 5e-10), x, 1e-9));
         assert_eq!(m.len(), 2, "{m:?}");
         assert!(m.iter().all(|g| g.1), "{m:?}");
-        assert!((m[0].0 - 2.0).abs() < 1e-4 && (m[1].0 - 8.0).abs() < 1e-4, "{m:?}");
+        assert!(
+            (m[0].0 - 2.0).abs() < 1e-4 && (m[1].0 - 8.0).abs() < 1e-4,
+            "{m:?}"
+        );
     }
 }
