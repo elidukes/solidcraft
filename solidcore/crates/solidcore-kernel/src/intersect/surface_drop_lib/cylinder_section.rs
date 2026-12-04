@@ -307,7 +307,7 @@ impl Section {
     fn of(surface: &Surface) -> Option<Self> {
         let (rev, same_circle) = match surface.kind() {
             SurfaceKind::Cone(cone) if cone.is_cylinder() => (cone.rev(), false),
-            SurfaceKind::SurfOfRevolution(rev) => (rev, true),
+            SurfaceKind::SurfOfRevolution(rev) => (rev.as_ref(), true),
             _ => return None,
         };
         let nurb = rev.base().gw_nurb()?;
