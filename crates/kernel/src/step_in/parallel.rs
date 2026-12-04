@@ -306,7 +306,10 @@ pub(super) fn prepare(ex: &Exchange, job: &Job) -> Prepared {
             if ex.get(*item).is_some_and(super::tessellated::is_item) {
                 let body = super::tessellated::read(ex, *item, units.units.len).map_err(|msg| Failure { read: true, msg })?;
                 let closed = body.is_closed_mesh();
-                (Arc::new(Part { body, closed, file_faces: 0, face_origin: Vec::new(), refused: None, split_edges: 0, uncertainty: None }), Some(Vec::new()))
+                (
+                    Arc::new(Part { body, closed, file_faces: 0, face_origin: Vec::new(), refused: None, split_edges: 0, uncertainty: None }),
+                    Some(Vec::new()),
+                )
             } else {
                 let read = || {
                     smlib_part(ex, *item, *units).or_else(|refused| {

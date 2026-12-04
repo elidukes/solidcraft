@@ -745,7 +745,15 @@ fn native_part_of(r: &RecordBody) -> std::result::Result<Part, String> {
     let brep = checked_record_brep(r)?;
     let body = crate::Body::from_record(brep.clone()).map_err(|e| e.to_string())?;
     let sheet = r.sheet || brep.regions.len() <= 1 || body.is_surface();
-    Ok(Part { body, closed: !sheet, file_faces: r.face_origin.len(), face_origin: r.face_origin.clone(), refused: None, split_edges: 0, uncertainty: None })
+    Ok(Part {
+        body,
+        closed: !sheet,
+        file_faces: r.face_origin.len(),
+        face_origin: r.face_origin.clone(),
+        refused: None,
+        split_edges: 0,
+        uncertainty: None,
+    })
 }
 
 /// The body SMLib makes of one record, checked first: a record from a file is hostile input.
