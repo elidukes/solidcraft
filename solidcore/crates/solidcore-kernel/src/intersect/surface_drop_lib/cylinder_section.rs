@@ -1,5 +1,7 @@
 //! The exact UV curve of a curve lying on a cylinder: the replacement (WR-680) of the
-//! traced fit `SmSurface::DropCurve` makes for it.
+//! traced fit `SmSurface::DropCurve` makes for it. The cylinder is a cone that is one
+//! or a surface of revolution of a line parallel to its axis, which STEP files and
+//! readers also make cylinders of.
 //!
 //! Upstream: none. `SmSurface::DropCurve` (`source/SMLib/src/SmSurfaceDropLib.cpp`,
 //! [`Surface::drop_curve_base`]) traces every curve on a surface other than a plane and
@@ -65,7 +67,6 @@ use crate::nurbs::b_spline_curve::BSplineCurve;
 use crate::nurbs::crv_basic::Curve as NurbCurve;
 use crate::nurbs::math::{CPoint, NOW, NOZ};
 use crate::nurbs::srf_basic::{WEIGHT_MAX, WEIGHT_MIN};
-use crate::surface::cone::Cone;
 use crate::surface::surface::{Surface, SurfaceKind};
 
 /// How far, relative to `1 +` the model's size (the largest sampled point's distance
@@ -300,12 +301,15 @@ impl Section {
 
     /// The section of a cylinder's NURB: its circle direction of degree 2, its linear
     /// direction of degree 1 with two rows of the same weights, the rows at two
-    /// heights; `None` for any other.
-    fn of(cone: &Cone) -> Option<Self> {
-        if !cone.is_cylinder() {
-            return None;
-        }
-        let rev = cone.rev();
+    /// heights; `None` for any other. The cylinder is a cone that is one, or a surface
+    /// of revolution whose two rows are the same circle (a line parallel to its axis
+    /// revolved).
+    fn of(surface: &Surface) -> Option<Self> {
+        let (rev, same_circle) = match surface.kind() {
+            SurfaceKind::Cone(cone) if cone.is_cylinder() => (cone.rev(), false),
+            SurfaceKind::SurfOfRevolution(rev) => (rev, true),
+            _ => return None,
+        };
         let nurb = rev.base().gw_nurb()?;
         let swap = rev.swap_uv();
         let position = rev.position();
@@ -360,6 +364,23 @@ impl Section {
         let v1 = *linear_knots.get(2)?;
         if h1 == h0 || v1 <= v0 {
             return None;
+        }
+        // a surface of revolution is a cylinder when each row's points sit over the
+        // other's at its row's height (its profile is parallel to the axis)
+        if same_circle {
+            for (&a, &b) in row0.iter().zip(&row1) {
+                let [ax, ay, ah, aw] = section.local(a);
+                let [bx, by, bh, bw] = section.local(b);
+                let (ax, ay, ah, bx, by, bh) =
+                    (ax / aw, ay / aw, ah / aw, bx / bw, by / bw, bh / bw);
+                let tol = 1e-12 * (1.0 + det::hypot(ax, ay) + h0.abs() + h1.abs());
+                if det::hypot(ax - bx, ay - by) > tol
+                    || (ah - h0).abs() > tol
+                    || (bh - h1).abs() > tol
+                {
+                    return None;
+                }
+            }
         }
 
         // the circle's Bezier segments in the section plane
@@ -777,10 +798,7 @@ pub(crate) fn exact_uv_curve(
     curve: &Curve,
     interval: &Extent1d,
 ) -> Result<Option<BSplineCurve>> {
-    let SurfaceKind::Cone(cone) = surface.kind() else {
-        return Ok(None);
-    };
-    let Some(section) = Section::of(cone) else {
+    let Some(section) = Section::of(surface) else {
         return Ok(None);
     };
     let Some(nurb) = curve_nurb(curve) else {
@@ -853,6 +871,9 @@ mod tests {
 
     use super::*;
     use crate::curve::ellipse::{Ellipse, EllipseOptions};
+    use crate::curve::line::Line;
+    use crate::surface::cone::Cone;
+    use crate::surface::surf_of_revolution::SurfOfRevolution;
 
     #[test]
     fn join_rejects_nan_domain_bounds() {
@@ -1046,5 +1067,45 @@ mod tests {
             out.as_ref().err().and_then(SolidError::sm_status),
             Some(crate::error::SM_ERR_NULL_POINTER)
         );
+    }
+
+    /// The line from `(R, 0, 0)` to `(top_radius, 0, 20)` revolved once about z,
+    /// with its domain: a cylinder of radius [`R`] for `top_radius = R`, else a cone.
+    fn revolved_line(k: &Kernel, top_radius: f64) -> (Surface, Extent2d) {
+        let mut l = Line::from_points(
+            Point3::new(R, 0.0, 0.0),
+            Point3::new(top_radius, 0.0, 20.0),
+            3,
+        );
+        l.make_nurb().unwrap();
+        let rev = SurfOfRevolution::create_canonical(k, Curve::from(l), Vec3::ZERO, Vec3::Z, false);
+        let s = Surface::from(rev.unwrap());
+        let d = s.natural_uv_domain_with_nurb(k).unwrap();
+        (s, d)
+    }
+
+    /// A line parallel to the axis revolved is the cylinder a reader makes of a STEP
+    /// `SURFACE_OF_REVOLUTION`: a section on it gets its exact UV curve as on a
+    /// [`Cone`], on the surface to round-off.
+    #[test]
+    fn a_revolved_line_parallel_to_the_axis_is_a_cylinder() {
+        let k = Kernel::default();
+        let (s, d) = revolved_line(&k, R);
+        assert!(matches!(s.kind(), SurfaceKind::SurfOfRevolution(_)));
+        let c = section(&k, 0.3, 0.5);
+        let ivl = Extent1d::from_min_max(0.05, 0.95);
+        let uv = exact_uv_curve(&k, &s, &d, &c, &ivl).unwrap().unwrap();
+        let gap = lift_gap(&k, &s, &c, &uv);
+        assert!(gap < EXACT_GAP, "{gap} off the curve");
+    }
+
+    /// A slanted line revolved is a cone: no section.
+    #[test]
+    fn a_revolved_slanted_line_is_no_cylinder() {
+        let k = Kernel::default();
+        let (s, _) = revolved_line(&k, R + 5.0);
+        assert!(Section::of(&s).is_none());
+        let (s, _) = revolved_line(&k, R);
+        assert!(Section::of(&s).is_some());
     }
 }
