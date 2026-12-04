@@ -911,7 +911,8 @@ impl WorkCounters {
 
     /// Counts `points` points of a fitted trim reparametrisation.
     pub(crate) fn add_psi_points(&self, points: u64) {
-        self.psi_points.set(self.psi_points.get().saturating_add(points));
+        self.psi_points
+            .set(self.psi_points.get().saturating_add(points));
     }
 
     /// Counts one proved trim raise that bounded its trim.
