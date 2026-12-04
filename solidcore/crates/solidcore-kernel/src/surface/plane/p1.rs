@@ -117,6 +117,7 @@ use crate::geom::geom_utility::p1::{
 };
 use crate::geom::geom_utility::p2::ContinuityType;
 use crate::geom::global_solver::SolverOperation;
+use crate::geom::interval_vector::dot;
 use crate::geom::object::ObjectRef;
 use crate::geom::solution_array::{
     ObjectKind, Solution, SolutionArray, SolutionObject, SolutionType,
@@ -146,6 +147,10 @@ use crate::surface::surface_cache::p1::SurfaceCache;
 const OP_EVAL: &str = "surface::plane::p1::Plane::evaluate";
 const OP_DROP: &str = "surface::plane::p1::Plane::drop_point_fast";
 const OP_LINE: &str = "surface::plane::p1::Plane::global_line_intersect";
+/// The most pieces [`Plane::projection_inside`] tests of one B-spline (halvings of its
+/// interval): a full circle's quarters need 2 or 3 halvings each to clear a domain about a
+/// tenth wider than it, about 30 pieces.
+const MAX_IMAGE_PIECES: usize = 64;
 
 /// A plane (`SmPlane`): `P(u, v) = O + u * su * X + v * sv * Y` with the origin `O`
 /// and unit axes `X`, `Y` of [`Plane::position`] and the scales `(su, sv)` of
@@ -1503,8 +1508,9 @@ impl Plane {
     /// control points are projected and clamped to the domain: the UV B-spline of
     /// those points is exact when no clamp moves a point off its normal line by more
     /// than `approx_tol`, and is kept when `keep_all` or every control point drops
-    /// within `approx_tol`. An analytic ellipse proved strictly inside the UV rectangle
-    /// keeps its unclamped affine projection even when its control hull extends outside.
+    /// within `approx_tol`. An analytic ellipse or a B-spline proved strictly inside the UV
+    /// rectangle keeps its unclamped affine projection even when its control hull extends
+    /// outside.
     /// Everything else is the general `SmSurface::DropCurve`, run
     /// on the plane with its `owner` (the plane's `m_pOwner`, which a bare [`Plane`]
     /// does not carry: pass the owning [`Surface`]'s [`Surface::owner`]; without the
@@ -1789,7 +1795,7 @@ impl Plane {
 
             // loop locals
             let mut max_drop_sq = 0.0;
-            let mut ellipse_inside = None;
+            let mut image_inside = None;
 
             // for every control point
             for cp in &mut ctrl_pts {
@@ -1799,14 +1805,15 @@ impl Plane {
                 let projected = self.project_point_to_uv_domain(p_3d);
 
                 // A tangent-hull control can lie outside a rectangle containing the
-                // complete ellipse. Certify containment only when a clamp would move it.
-                let uv_pnt = if ellipse_inside == Some(true) {
+                // complete curve (an ellipse, or a circle as a rational B-spline). Certify
+                // containment only when a clamp would move it.
+                let uv_pnt = if image_inside == Some(true) {
                     projected
                 } else {
                     let clamped = uv_domain.clamp_point(projected);
                     if clamped != projected
-                        && *ellipse_inside.get_or_insert_with(|| {
-                            self.ellipse_projection_inside(curve, interval, uv_domain)
+                        && *image_inside.get_or_insert_with(|| {
+                            self.projection_inside(curve, interval, uv_domain)
                         })
                     {
                         projected
@@ -1889,15 +1896,16 @@ impl Plane {
         )
     }
 
-    /// The full analytic ellipse's affine UV image lies strictly in the supplied domain.
-    fn ellipse_projection_inside(
-        &self,
-        curve: &Curve,
-        interval: &Extent1d,
-        domain: &Extent2d,
-    ) -> bool {
-        if !matches!(curve.kind(), CurveKind::Ellipse(_))
-            || !interval.is_bounded()
+    /// The affine UV image of `curve` over `interval` lies strictly in the supplied domain:
+    /// the full analytic ellipse's, or a B-spline's by the control hulls of its pieces
+    /// ([`Curve::piece_hull_points`]). A piece whose hull leaves the domain is halved, up to
+    /// [`MAX_IMAGE_PIECES`] pieces: a circle's tangent hull leaves a rectangle that holds the
+    /// circle, and the hulls of its smaller pieces close in on it.
+    ///
+    /// Not upstream for the B-spline (#3368): a rational circle from a STEP file was fitted
+    /// (`surface_drop_curve`) where its control points project outside a tight domain.
+    fn projection_inside(&self, curve: &Curve, interval: &Extent1d, domain: &Extent2d) -> bool {
+        if !interval.is_bounded()
             || ![interval.min(), interval.max()]
                 .iter()
                 .all(|v| v.is_finite())
@@ -1906,10 +1914,7 @@ impl Plane {
         {
             return false;
         }
-        let Some(support) = NativeSupport::curve(curve, interval) else {
-            return false;
-        };
-        [
+        let axes = [
             (
                 self.position.x_axis(),
                 self.uv_scale.x,
@@ -1922,18 +1927,70 @@ impl Plane {
                 domain.v_min(),
                 domain.v_max(),
             ),
-        ]
-        .into_iter()
-        .all(|(axis, scale, lo, hi)| {
-            if ![scale, lo, hi].iter().all(|v| v.is_finite()) || scale == 0.0 {
-                return false;
+        ];
+        if !axes.iter().all(|&(_, scale, lo, hi)| {
+            [scale, lo, hi].iter().all(|v| v.is_finite()) && scale != 0.0
+        }) {
+            return false;
+        }
+        let origin = self.position.origin();
+        // (whether `project`, the outward-rounded image of a direction, is inside on both axes)
+        let inside = |project: &dyn Fn([Ivl; 3]) -> Option<Ivl>| {
+            axes.iter().all(|&(axis, scale, lo, hi)| {
+                let direction = [Ivl::from(axis.x), Ivl::from(axis.y), Ivl::from(axis.z)];
+                project(direction)
+                    .map(|projection| projection / Ivl::from(scale))
+                    .is_some_and(|uv| uv.is_finite() && lo < uv.lo && uv.hi < hi)
+            })
+        };
+        match curve.kind() {
+            CurveKind::Ellipse(_) => NativeSupport::curve(curve, interval)
+                .is_some_and(|support| inside(&|direction| support.project(origin, direction))),
+            CurveKind::BSpline(_) => {
+                let hull_inside = |piece: &Extent1d| {
+                    let Some(hull) = curve.piece_hull_points(piece) else {
+                        return false;
+                    };
+                    inside(&|direction| {
+                        hull.iter()
+                            .map(|&(point, error)| {
+                                let e = Ivl::new(-error, error);
+                                dot(
+                                    [
+                                        Ivl::from(point.x) + e - Ivl::from(origin.x),
+                                        Ivl::from(point.y) + e - Ivl::from(origin.y),
+                                        Ivl::from(point.z) + e - Ivl::from(origin.z),
+                                    ],
+                                    direction,
+                                )
+                            })
+                            .reduce(Ivl::hull)
+                    })
+                };
+                // (halving without recursion, at most MAX_IMAGE_PIECES pieces)
+                let mut pending = vec![*interval];
+                let mut pieces = 0_usize;
+                while let Some(piece) = pending.pop() {
+                    pieces += 1;
+                    if pieces > MAX_IMAGE_PIECES {
+                        return false;
+                    }
+                    if hull_inside(&piece) {
+                        continue;
+                    }
+                    let (lo, hi) = (piece.min(), piece.max());
+                    let mid = 0.5 * (lo + hi);
+                    if lo < mid && mid < hi {
+                        pending.push(Extent1d::from_min_max(mid, hi));
+                        pending.push(Extent1d::from_min_max(lo, mid));
+                    } else {
+                        return false;
+                    }
+                }
+                true
             }
-            let direction = [Ivl::from(axis.x), Ivl::from(axis.y), Ivl::from(axis.z)];
-            support
-                .project(self.position.origin(), direction)
-                .map(|projection| projection / Ivl::from(scale))
-                .is_some_and(|uv| uv.is_finite() && lo < uv.lo && uv.hi < hi)
-        })
+            _ => false,
+        }
     }
 
     // ---- coincidence ------------------------------------------------------------------
@@ -2850,6 +2907,87 @@ mod tests {
                 None
             )
             .is_err());
+    }
+
+    /// #3368: a circle as a STEP file gives it, a rational quadratic B-spline of four quarters,
+    /// here starting at 45 degrees so that its four tangent corners lie on the axes at
+    /// `r sqrt 2` from the centre, outside a rectangle a tenth wider than the circle. The
+    /// circle is proved inside, so its drop onto the plane is the exact affine image, as an
+    /// ellipse's is (#25860): the UV control points are the 3D ones' coordinates in the plane,
+    /// and nothing is fitted. A rectangle that cuts the circle proves nothing.
+    #[test]
+    fn a_b_spline_circle_inside_a_tight_domain_drops_exactly() {
+        use crate::nurbs::b_spline_curve::BSplineCurveForm;
+        let k = Kernel::default();
+        let (c, r) = (2.0, 1.0);
+        let (h, s) = (
+            r * std::f64::consts::FRAC_1_SQRT_2,
+            r * std::f64::consts::SQRT_2,
+        );
+        let points: Vec<Point3> = [
+            (h, h),
+            (0.0, s),
+            (-h, h),
+            (-s, 0.0),
+            (-h, -h),
+            (0.0, -s),
+            (h, -h),
+            (s, 0.0),
+            (h, h),
+        ]
+        .iter()
+        .map(|&(x, y)| Point3::new(c + x, c + y, 0.0))
+        .collect();
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let circle = Curve::from(
+            BSplineCurve::create_canonical(&CanonicalData {
+                dim: 3,
+                degree: 2,
+                control_points: &points,
+                form: BSplineCurveForm::Unspecified,
+                knot_multiplicities: &[3, 2, 2, 2, 3],
+                knots: &[0.0, 0.25, 0.5, 0.75, 1.0],
+                knot_type: KnotType::Unspecified,
+                weights: Some(&[1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0]),
+                trim: None,
+            })
+            .unwrap(),
+        );
+        let interval = Extent1d::from_min_max(0.0, 1.0);
+        let plane_over = |lo: f64, hi: f64| {
+            let domain = Extent2d::from_bounds(lo, lo, hi, hi);
+            let plane = Plane::new(
+                Point3::ZERO,
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec2::new(1.0, 1.0),
+                &domain,
+            );
+            (plane, domain)
+        };
+        // (the circle spans [1, 3]; its corners reach 2 -+ sqrt 2, past [0.9, 3.1])
+        let (plane, domain) = plane_over(c - 1.1 * r, c + 1.1 * r);
+        assert!(plane.projection_inside(&circle, &interval, &domain));
+        let dropped = plane
+            .drop_curve(&k, &domain, &circle, &interval, 1e-6, false, true, None)
+            .unwrap();
+        assert_eq!(dropped.uv_curves.len(), 1);
+        assert_eq!(dropped.max_approx_dev, 0.0);
+        assert!(dropped.max_drop_to_surf <= 1e-12);
+        let uv = match dropped.uv_curves[0].kind() {
+            CurveKind::BSpline(b) => b.canonical().unwrap(),
+            other => panic!("a B-spline drop, not {other:?}"),
+        };
+        assert_eq!(uv.control_points.len(), points.len());
+        for (q, p) in uv.control_points.iter().zip(&points) {
+            assert!(
+                (q.x - p.x).abs() <= 1e-12 && (q.y - p.y).abs() <= 1e-12,
+                "{q:?} {p:?}"
+            );
+        }
+        // a rectangle whose top and right sides cut the circle: no proof
+        let (plane, domain) = plane_over(c - 1.1 * r, c + 0.9 * r);
+        assert!(!plane.projection_inside(&circle, &interval, &domain));
     }
 
     #[test]
