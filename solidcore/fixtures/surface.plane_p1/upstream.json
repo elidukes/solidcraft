@@ -1195,6 +1195,80 @@
    }
   },
   {
+   "name": "edge_drop_curve_bspline_fallback_curve_outside",
+   "upstream_ref": "edge case: a B-spline whose curve itself leaves the domain (its middle control point at y = 25 lifts the curve to y = 13.25 > 10), so no containment proof applies and the clamped control points still go to SmSurface::DropCurve",
+   "inputs": {
+    "make": {
+     "kind": "bounded",
+     "o": [
+      0,
+      0,
+      2
+     ],
+     "x": [
+      1,
+      0,
+      0
+     ],
+     "y": [
+      0,
+      1,
+      0
+     ],
+     "scale": [
+      1,
+      1
+     ],
+     "domain": [
+      0,
+      0,
+      10,
+      10
+     ]
+    },
+    "ops": [
+     {
+      "op": "drop_curve",
+      "dom": "step",
+      "curve": {
+       "kind": "b_spline",
+       "dim": 3,
+       "p": 2,
+       "cpts": [
+        [
+         1,
+         1,
+         2,
+         null
+        ],
+        [
+         3,
+         25,
+         2,
+         null
+        ],
+        [
+         6,
+         2,
+         2,
+         null
+        ]
+       ],
+       "knots": [
+        0,
+        0,
+        0,
+        1,
+        1,
+        1
+       ]
+      },
+      "tol": 0.001
+     }
+    ]
+   }
+  },
+  {
    "name": "edge_drop_curve_perpendicular_line",
    "upstream_ref": "edge case: a line perpendicular to the plane drops to a point",
    "inputs": {
