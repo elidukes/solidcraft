@@ -1086,17 +1086,22 @@ mod tests {
 
     /// A line parallel to the axis revolved is the cylinder a reader makes of a STEP
     /// `SURFACE_OF_REVOLUTION`: a section on it gets its exact UV curve as on a
-    /// [`Cone`], on the surface to round-off.
+    /// [`Cone`], on the surface to round-off. (The section is [`exact`]'s control: a
+    /// turn of 1e-3 keeps the seam outside `[0.05, 0.95]`, which the construction needs.)
     #[test]
     fn a_revolved_line_parallel_to_the_axis_is_a_cylinder() {
         let k = Kernel::default();
         let (s, d) = revolved_line(&k, R);
         assert!(matches!(s.kind(), SurfaceKind::SurfOfRevolution(_)));
-        let c = section(&k, 0.3, 0.5);
+        let c = section(&k, 1e-3, 0.5);
         let ivl = Extent1d::from_min_max(0.05, 0.95);
         let uv = exact_uv_curve(&k, &s, &d, &c, &ivl).unwrap().unwrap();
         let gap = lift_gap(&k, &s, &c, &uv);
         assert!(gap < EXACT_GAP, "{gap} off the curve");
+        // the cone's UV curve of the same section has the same spans
+        let (_, _, on_cone) = exact(&k, 1e-3, 0.5);
+        let spans = |c: &BSplineCurve| c.knots(None).unwrap().0.len() - 1;
+        assert_eq!(spans(&uv), spans(&on_cone));
     }
 
     /// A slanted line revolved is a cone: no section.
